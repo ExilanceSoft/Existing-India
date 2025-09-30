@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Event Order & Tickets Simulation</title>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Roboto', sans-serif; background: #f4f7f9; margin: 0; padding: 20px; }
+    h2, h3 { text-align: center; color: #333; }
+    form { background: #fff; padding: 25px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); max-width: 800px; margin: auto; }
+    label { font-weight: 500; display: block; margin-bottom: 5px; color: #555; }
+    input, select { width: 100%; padding: 10px; margin-bottom: 15px; border-radius: 6px; border: 1px solid #ccc; box-sizing: border-box; }
+    button { padding: 12px 20px; cursor: pointer; background: #007bff; color: #fff; border: none; border-radius: 6px; font-weight: 500; }
+    button:hover { background: #0056b3; }
+    .attendee { margin-bottom: 12px; padding: 15px; border-radius: 8px; background: #eef3fb; border: 1px solid #cce0ff; }
+    .order-summary, .ticket-summary { background: #fff; padding: 25px; margin-top: 25px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); max-width: 800px; margin: 25px auto; }
+    ul { padding-left: 20px; }
+    .ticket { border-left: 5px solid #007bff; padding: 15px; margin: 12px 0; border-radius: 8px; background: #f0f6ff; }
+    .ticket p { margin: 5px 0; }
+    .flex-row { display: flex; gap: 10px; }
+    .flex-row input { flex: 1; }
+    @media(max-width: 600px){ .flex-row { flex-direction: column; } }
+  </style>
+</head>
+<body>
+
+  <h2>🎟 Event Order & Tickets Simulation</h2>
+
+  <form id="orderForm">
+    <label>Event Name:</label>
+    <input type="text" id="eventName" value="Summer Music Festival">
+
+    <label>Event Location:</label>
+    <input type="text" id="eventLocation" value="Central Park, New York">
+
+    <label>Ticket Type:</label>
+    <select id="ticketType">
+      <option value="T001" data-price="75">General Admission - $75</option>
+      <option value="T002" data-price="150">VIP - $150</option>
+    </select>
+
+    <label>Quantity:</label>
+    <input type="number" id="quantity" value="2" min="1">
+
+    <h3>Attendees</h3>
+    <div id="attendeesContainer"></div>
+    <button type="button" id="addAttendee">+ Add Attendee</button>
+
+    <label>Billing Name:</label>
+    <input type="text" id="billingName" value="John Doe">
+
+    <label>Billing Email:</label>
+    <input type="email" id="billingEmail" value="john.doe@example.com">
+
+    <label>Promocode:</label>
+    <input type="text" id="promocode" placeholder="EARLYBIRD10">
+
+    <button type="button" id="createOrder">Create Order</button>
+  </form>
+
+  <div class="order-summary" id="orderSummary"></div>
+  <div class="ticket-summary" id="ticketSummary"></div>
+
+  <script>
+    const attendeesContainer = document.getElementById('attendeesContainer');
+    const addAttendeeBtn = document.getElementById('addAttendee');
+    const createOrderBtn = document.getElementById('createOrder');
+    const orderSummary = document.getElementById('orderSummary');
+    const ticketSummary = document.getElementById('ticketSummary');
+    const quantityInput = document.getElementById('quantity');
+    const ticketTypeSelect = document.getElementById('ticketType');
+
+    const ticketTypes = {
+      "T001": { name: "General Admission", price: 75, description: "Access to all general areas" },
+      "T002": { name: "VIP", price: 150, description: "VIP access and perks" }
+    };
+
+    // Add first two attendees by default
+    addAttendee("John", "john@example.com");
+    addAttendee("Jane", "jane@example.com");
+
+    addAttendeeBtn.addEventListener('click', () => addAttendee());
+
+    function addAttendee(name = "", email = "") {
+      const div = document.createElement('div');
+      div.className = 'attendee';
+      div.innerHTML = `
+        <div class="flex-row">
+          <div>
+            <label>Name:</label>
+            <input type="text" class="attendeeName" value="${name}">
+          </div>
+          <div>
+            <label>Email:</label>
+            <input type="email" class="attendeeEmail" value="${email}">
+          </div>
+        </div>
+        <button type="button" onclick="this.parentElement.remove()">Remove</button>
+      `;
+      attendeesContainer.appendChild(div);
+    }
+
+    createOrderBtn.addEventListener('click', () => {
+      const eventName = document.getElementById('eventName').value;
+      const eventLocation = document.getElementById('eventLocation').value;
+      const ticketTypeId = ticketTypeSelect.value;
+      const ticketType = ticketTypes[ticketTypeId];
+      const quantity = parseInt(quantityInput.value);
+
+      const attendees = Array.from(document.querySelectorAll('.attendee')).map(div => ({
+        firstName: div.querySelector('.attendeeName').value,
+        lastName: "",
+        email: div.querySelector('.attendeeEmail').value,
+        phone: "",
+        customFields: {}
+      }));
+
+      const subtotal = ticketType.price * quantity;
+      const promocode = document.getElementById('promocode').value;
+      let discount = 0;
+      if(promocode === 'EARLYBIRD10') discount = subtotal * 0.10;
+
+      const pricing = {
+        basePrice: ticketType.price,
+        fees: 14.75,
+        totalPrice: subtotal + 14.75 - discount,
+        currency: "USD"
+      };
+
+      // Order simulation
+      const order = {
+        orderNumber: 'ORD-' + Math.floor(Math.random()*1000000),
+        event: { title: eventName, location: eventLocation },
+        items: [{ ticketTypeId, ticketTypeName: ticketType.name, quantity, unitPrice: ticketType.price, totalPrice: subtotal }],
+        pricing,
+        attendees,
+        tickets: attendees.map((a,i) => ({
+          ticketNumber: 'SMF2024-' + Math.floor(Math.random()*1000000),
+          qrCode: 'QR_SMF2024_' + Math.floor(Math.random()*1000000),
+          attendee: a,
+          event: { title: eventName, location: eventLocation },
+          ticketType: { name: ticketType.name, description: ticketType.description },
+          pricing
+        }))
+      };
+
+      // Display Order Summary
+      orderSummary.innerHTML = `
+        <h3>🛒 Order Summary</h3>
+        <p><strong>Order Number:</strong> ${order.orderNumber}</p>
+        <p><strong>Event:</strong> ${eventName}</p>
+        <p><strong>Tickets:</strong> ${order.items[0].ticketTypeName} x ${quantity}</p>
+        <p><strong>Subtotal:</strong> $${subtotal.toFixed(2)}</p>
+        <p><strong>Fees:</strong> $${pricing.fees.toFixed(2)}</p>
+        <p><strong>Discount:</strong> $${discount.toFixed(2)}</p>
+        <p><strong>Total Price:</strong> $${pricing.totalPrice.toFixed(2)}</p>
+      `;
+
+      // Display Tickets
+      ticketSummary.innerHTML = '<h3>🎫 Tickets</h3>';
+      order.tickets.forEach(t => {
+        const div = document.createElement('div');
+        div.className = 'ticket';
+        div.innerHTML = `
+          <p><strong>Ticket Number:</strong> ${t.ticketNumber}</p>
+          <p><strong>QR Code:</strong> ${t.qrCode}</p>
+          <p><strong>Attendee:</strong> ${t.attendee.firstName} (${t.attendee.email})</p>
+          <p><strong>Event:</strong> ${t.event.title}, ${t.event.location}</p>
+          <p><strong>Ticket Type:</strong> ${t.ticketType.name} - ${t.ticketType.description}</p>
+          <p><strong>Price:</strong> ${t.pricing.totalPrice.toFixed(2)}</p>
+          <p><strong>Order:</strong> ${order.orderNumber}</p>
+          <p><strong>Event Number:</strong> ${event.eventName}</p>
+        `;
+        ticketSummary.appendChild(div);
+      });
+    });
+  </script>
+
+</body>
+</html>

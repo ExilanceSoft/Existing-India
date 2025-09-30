@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Organizer Admin Panel Demo</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body{font-family:Arial, sans-serif; margin:0; background:#f6f7fb; color:#222;}
+    .sidebar{width:220px; background:#1f2937; color:white; position:fixed; top:0; bottom:0; left:0; padding:16px;}
+    .sidebar h2{font-size:18px;}
+    .sidebar button{display:block; width:100%; margin:8px 0; padding:8px; background:#374151; color:white; border:none; border-radius:6px; cursor:pointer;}
+    .content{margin-left:240px; padding:20px;}
+    .card{background:white; border-radius:10px; padding:16px; margin-bottom:20px; box-shadow:0 2px 8px rgba(0,0,0,0.08);}
+    h3{margin-top:0;}
+    table{width:100%; border-collapse:collapse;}
+    th,td{padding:8px; border-bottom:1px solid #eee;}
+    .btn{padding:6px 10px; border-radius:6px; border:0; cursor:pointer;}
+    .btn.green{background:#059669; color:white;}
+    .btn.red{background:#dc2626; color:white;}
+    .btn.gray{background:#9ca3af; color:white;}
+  </style>
+</head>
+<body>
+  <div class="sidebar">
+    <h2>Organizer Panel</h2>
+    <button onclick="showPage('profile')">Profile</button>
+    <button onclick="showPage('events')">Events</button>
+    <button onclick="showPage('tickets')">Ticket Types</button>
+    <button onclick="showPage('dashboard')">Dashboard</button>
+    <button onclick="showPage('guests')">Guest List</button>
+    <button onclick="showPage('refunds')">Refunds</button>
+  </div>
+
+  <div class="content">
+    <div id="profile" class="page card">
+      <h3>Organizer Profile</h3>
+      <p><b>Name:</b> Amazing Events Co</p>
+      <p><b>Email:</b> contact@amazing.com</p>
+      <p><b>Status:</b> <span style="color:green">Verified</span></p>
+      <p><b>Banking:</b> Stripe Connected ✅</p>
+    </div>
+
+    <div id="events" class="page card" style="display:none">
+      <h3>My Events</h3>
+      <table>
+        <tr><th>Title</th><th>Status</th><th>Tickets Sold</th><th>Actions</th></tr>
+        <tr>
+          <td>Music Festival 2025</td>
+          <td><span style="color:green">Active</span></td>
+          <td>120/200</td>
+          <td><button class="btn gray">Edit</button></td>
+        </tr>
+        <tr>
+          <td>Comedy Night</td>
+          <td><span style="color:orange">Draft</span></td>
+          <td>—</td>
+          <td><button class="btn green">Publish</button></td>
+        </tr>
+      </table>
+    </div>
+
+    <div id="tickets" class="page card" style="display:none">
+      <h3>Ticket Types & Tiers</h3>
+      <p><b>Event:</b> Music Festival 2025</p>
+      <table>
+        <tr><th>Type</th><th>Tiers</th><th>Status</th></tr>
+        <tr>
+          <td>General Admission</td>
+          <td>
+            Tier1: ₹50 (Sold 10/10)<br/>
+            Tier2: ₹60 (Sold 5/10)<br/>
+            Tier3: ₹80 (Available 20)
+          </td>
+          <td><span style="color:green">Active</span></td>
+        </tr>
+      </table>
+      <button class="btn green" onclick="alert('Add Tier form here')">+ Add New Tier</button>
+    </div>
+
+    <div id="dashboard" class="page card" style="display:none">
+      <h3>Live Sales Dashboard</h3>
+      <p><b>Total Revenue:</b> ₹15,200</p>
+      <p><b>Tickets Sold:</b> 125</p>
+      <p><b>Visitors:</b> 2,340</p>
+      <p><b>Conversion Rate:</b> 5.3%</p>
+    </div>
+
+    <div id="guests" class="page card" style="display:none">
+      <h3>Guest List / Check-in</h3>
+      <table>
+        <tr><th>Name</th><th>Email</th><th>Ticket No</th><th>Status</th><th>Action</th></tr>
+        <tr>
+          <td>John Doe</td><td>john@example.com</td><td>MF25-T1#3</td>
+          <td><span style="color:gray">Not Checked-In</span></td>
+          <td><button class="btn green" onclick="alert('Checked In!')">Scan</button></td>
+        </tr>
+        <tr>
+          <td>Jane Smith</td><td>jane@example.com</td><td>MF25-T2#1</td>
+          <td><span style="color:green">Checked-In</span></td>
+          <td><button class="btn gray" disabled>✔</button></td>
+        </tr>
+      </table>
+    </div>
+
+    <div id="refunds" class="page card" style="display:none">
+      <h3>Refund Requests</h3>
+      <table>
+        <tr><th>OrderId</th><th>User</th><th>Amount</th><th>Reason</th><th>Action</th></tr>
+        <tr>
+          <td>ORD12345</td><td>Ravi</td><td>₹600</td><td>Event Cancelled</td>
+          <td>
+            <button class="btn green" onclick="alert('Refund Approved')">Approve</button>
+            <button class="btn red" onclick="alert('Refund Rejected')">Reject</button>
+          </td>
+        </tr>
+      </table>
+    </div>
+  </div>
+
+<script>
+function showPage(id){
+  document.querySelectorAll(".page").forEach(p=>p.style.display="none");
+  document.getElementById(id).style.display="block";
+}
+</script>
+</body>
+</html>

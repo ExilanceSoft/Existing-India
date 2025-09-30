@@ -1,0 +1,1670 @@
+const WorkShopReciptVoucher = require("../models/workshopReciptModel");
+const CashVoucher = require("../models/CashVoucher");
+const ContraVoucher = require("../models/ContraVoucherModel");
+const Branch = require("../models/Branch");
+const Ledger = require("../models/Ledger");
+const BrokerLedger = require("../models/BrokerLedger");
+const fs = require("fs");
+const path = require("path");
+const Handlebars = require("handlebars");
+const moment = require("moment");
+const { toWords } = require("number-to-words");
+const { generatePDFFromHtml } = require("../utils/pdfGenerator1");
+const mongoose = require("mongoose");
+const roles = require("../models/Role");
+
+// Helper for Handlebars date formatting
+Handlebars.registerHelper("formatDate", (date) => {
+  return date ? moment(date).format("DD/MM/YYYY") : "N/A";
+});
+
+// Get all vouchers (with branch populated)
+// Get all vouchers (with branch populated)
+// Get all vouchers (with branch populated)
+exports.getAllVouchers = async (req, res) => {
+  try {
+    const { branch: branchFilter } = req.query;
+    
+    // ROLE-BASED ACCESS CONTROL
+    const userRoles = req.user.roles.map(role => role.name);
+    const isSuperAdmin = userRoles.includes('SUPERADMIN');
+    
+    // Determine which branch to filter by
+    let targetBranchId = null;
+    
+    if (!isSuperAdmin) {
+      // Non-SuperAdmin users can only see their own branch data
+      targetBranchId = req.user.branch;
+    } else if (branchFilter) {
+      // SuperAdmin can filter by any branch if specified
+      targetBranchId = branchFilter;
+    }
+    
+    // Build base query with branch filtering
+    const baseQuery = targetBranchId ? { branch: new mongoose.Types.ObjectId(targetBranchId) } : {};
+    
+    const [workshopReceipts, cashVouchers, contraVouchers] = await Promise.all([
+      WorkShopReciptVoucher.find(baseQuery).populate("branch").lean().catch(err => []),
+      CashVoucher.find(baseQuery).populate("branch").lean().catch(err => []),
+      ContraVoucher.find(baseQuery).populate("branch").lean().catch(err => []),
+    ]);
+
+    // Ensure we always have arrays
+    const safeWorkshopReceipts = Array.isArray(workshopReceipts) ? workshopReceipts : [];
+    const safeCashVouchers = Array.isArray(cashVouchers) ? cashVouchers : [];
+    const safeContraVouchers = Array.isArray(contraVouchers) ? contraVouchers : [];
+
+    // Merge and normalize transactions with proper null checks
+    let allVouchers = [
+      ...safeWorkshopReceipts.map(v => ({
+        id: v?._id?.toString() || "N/A",
+        date: v?.date || v?.createdAt || new Date(),
+        receiptNo: v?.voucherId || v?._id?.toString()?.slice(-6) || "N/A",
+        accountHead: v?.recipientName || v?.expenseType || "Workshop Receipt",
+        particulars: "Workshop Receipt",
+        type: "voucher",
+        voucherType: "Workshop Receipt",
+        paymentMode: v?.paymentMode || "cash",
+        bankLocation: "N/A",
+        cashLocation: v?.cashLocation || "N/A",
+        amount: Number(v?.amount) || 0,
+        transactionType: v?.voucherType || "credit",
+        branch: v?.branch || null
+      })),
+      ...safeCashVouchers.map(v => ({
+        id: v?._id?.toString() || "N/A",
+        date: v?.date || v?.createdAt || new Date(),
+        receiptNo: v?.voucherId || v?._id?.toString()?.slice(-6) || "N/A",
+        accountHead: v?.recipientName || v?.expenseType || "Cash Voucher",
+        particulars: "Cash Voucher",
+        type: "voucher",
+        voucherType: "Cash Voucher",
+        paymentMode: v?.paymentMode || "cash",
+        bankLocation: "N/A",
+        cashLocation: v?.cashLocation || "N/A",
+        amount: Number(v?.amount) || 0,
+        transactionType: v?.voucherType || "credit",
+        branch: v?.branch || null
+      })),
+      ...safeContraVouchers.map(v => ({
+        id: v?._id?.toString() || "N/A",
+        date: v?.date || v?.createdAt || new Date(),
+        receiptNo: v?.voucherId || v?._id?.toString()?.slice(-6) || "N/A",
+        accountHead: v?.recipientName || "Contra Voucher",
+        particulars: "Contra Voucher",
+        type: "voucher",
+        voucherType: "Contra Voucher",
+        paymentMode: v?.paymentMode || "cash",
+        bankLocation: v?.contraType === "cash_at_bank" ? v?.bankLocation || "N/A" : "N/A",
+        cashLocation: v?.contraType === "cash_at_home" ? "Home" : v?.bankLocation || "N/A",
+        amount: Number(v?.amount) || 0,
+        transactionType: v?.voucherType || "credit",
+        branch: v?.branch || null
+      }))
+    ];
+
+    // Filter out any null/undefined entries and ensure valid objects
+    allVouchers = allVouchers.filter(v => v && typeof v === 'object');
+
+    // Sort by time ascending
+    allVouchers.sort((a, b) => new Date(a.date || new Date()) - new Date(b.date || new Date()));
+
+    // Running balance logic (Cashbook style: Debit increases, Credit decreases)
+    let openingBalance = 1000;
+    let runningBalance = openingBalance;
+    let totalDebit = 0;
+    let totalCredit = 0;
+
+    const transactionsWithBalance = allVouchers.map(v => {
+      const amt = Number(v.amount) || 0;
+      const debit = v.transactionType === "debit" ? amt : 0;
+      const credit = v.transactionType === "credit" ? amt : 0;
+
+      totalDebit += debit;
+      totalCredit += credit;
+      runningBalance += debit - credit;
+
+      return {
+        id: v.id || "N/A",
+        date: moment(v.date || new Date()).format("DD-MM-YYYY HH:mm"),
+        receiptNo: v.receiptNo || "N/A",
+        accountHead: v.accountHead || "Unknown",
+        particulars: v.particulars || "Unknown",
+        type: v.type || "voucher",
+        voucherType: v.voucherType || "Unknown",
+        paymentMode: v.paymentMode || "cash",
+        bankLocation: v.bankLocation || "N/A",
+        cashLocation: v.cashLocation || "N/A",
+        debit: debit,
+        credit: credit,
+        balance: runningBalance,
+        branch: v.branch || null
+      };
+    });
+
+    // Ensure we always return arrays, not undefined
+    const responseData = {
+      success: true,
+      count: transactionsWithBalance.length,
+      openingBalance: openingBalance,
+      transactions: Array.isArray(transactionsWithBalance) ? transactionsWithBalance : [],
+      totals: {
+        totalDebit: totalDebit || 0,
+        totalCredit: totalCredit || 0,
+        closingBalance: runningBalance || openingBalance
+      },
+      userRoles,
+      userBranch: req.user.branch || null,
+      filteredByBranch: targetBranchId || 'ALL'
+    };
+
+    res.status(200).json(responseData);
+
+  } catch (error) {
+    console.error("Error fetching vouchers:", error);
+    
+    // Return a safe response structure even on error
+    res.status(500).json({
+      success: false,
+      message: error.message,
+      count: 0,
+      openingBalance: 0,
+      transactions: [],
+      totals: {
+        totalDebit: 0,
+        totalCredit: 0,
+        closingBalance: 0
+      },
+      userRoles: req.user?.roles?.map(role => role.name) || [],
+      userBranch: req.user?.branch || null
+    });
+  }
+};
+
+// Get voucher by ID (with branch populated)
+exports.getVoucherById = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    let voucher =
+      (await WorkShopReciptVoucher.findById(id).populate("branch").lean()) ||
+      (await CashVoucher.findById(id).populate("branch").lean()) ||
+      (await ContraVoucher.findById(id).populate("branch").lean());
+
+    if (!voucher) {
+      return res.status(404).json({ success: false, message: "Voucher not found" });
+    }
+
+    res.status(200).json({ success: true, data: voucher });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Get vouchers by status (with branch populated)
+exports.getVouchersByStatus = async (req, res) => {
+  try {
+    const { status } = req.params;
+
+    const [workshopReceipts, cashVouchers, contraVouchers] = await Promise.all([
+      WorkShopReciptVoucher.find({ status }).populate("branch").lean(),
+      CashVoucher.find({ status }).populate("branch").lean(),
+      ContraVoucher.find({ status }).populate("branch").lean(),
+    ]);
+
+    const allVouchers = [
+      ...workshopReceipts.map((v) => ({ ...v, voucherCategory: "WorkshopReceipt" })),
+      ...cashVouchers.map((v) => ({ ...v, voucherCategory: "CashVoucher" })),
+      ...contraVouchers.map((v) => ({ ...v, voucherCategory: "ContraVoucher" })),
+    ];
+
+    res.status(200).json({
+      success: true,
+      count: allVouchers.length,
+      data: allVouchers,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Download voucher receipt PDF (with branch populated)
+// Download voucher receipt PDF (with branch populated)
+// Download voucher receipt PDF (with branch populated)
+exports.downloadVoucherReceipt = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    // Check if id is valid (not "undefined" or invalid ObjectId)
+    if (!id || id === "undefined" || id === "null" || !mongoose.Types.ObjectId.isValid(id)) {
+      console.error("Invalid voucher ID provided:", id);
+      return res.status(400).json({ 
+        success: false, 
+        message: "Invalid voucher ID provided" 
+      });
+    }
+
+    // Log the request for debugging
+    console.log(`Download voucher receipt requested for ID: ${id}`);
+
+    // Convert string ID to ObjectId
+    const objectId = new mongoose.Types.ObjectId(id);
+    
+    // Search in all collections sequentially
+    let voucher = await WorkShopReciptVoucher.findById(objectId).populate("branch").lean();
+    let voucherType = "Workshop Receipt";
+    
+    if (!voucher) {
+      voucher = await CashVoucher.findById(objectId).populate("branch").lean();
+      voucherType = "Cash Voucher";
+    }
+    
+    if (!voucher) {
+      voucher = await ContraVoucher.findById(objectId).populate("branch").lean();
+      voucherType = "Contra Voucher";
+    }
+
+    if (!voucher) {
+      console.error("Voucher not found for ID:", id);
+      return res.status(404).json({ success: false, message: "Voucher not found" });
+    }
+
+    console.log(`Voucher found: ${voucher.voucherId || voucher._id}, type: ${voucherType}`);
+
+    const voucherAmount = typeof voucher.amount === "number" ? voucher.amount : 0;
+    const templatePath = path.join(__dirname, "../templates/voucherRecipt.html");
+    
+    // Check if template exists
+    if (!fs.existsSync(templatePath)) {
+      console.error("Voucher receipt template not found at path:", templatePath);
+      return res.status(500).json({ success: false, message: "Template not found" });
+    }
+    
+    const templateHtml = fs.readFileSync(templatePath, "utf8");
+    const compiledTemplate = Handlebars.compile(templateHtml);
+
+    // Add voucher type to the data passed to template
+    const htmlData = compiledTemplate({
+      ...voucher,
+      voucherType: voucherType,
+      amountInWords: `${toWords(voucherAmount)} only`,
+    });
+
+    const pdfBuffer = await generatePDFFromHtml(htmlData);
+
+    const filename = `Receipt-${voucher.voucherId || id}.pdf`;
+    
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Type", "application/pdf");
+    
+    console.log(`PDF generated successfully for voucher: ${filename}`);
+    res.send(pdfBuffer);
+  } catch (error) {
+    console.error("Error generating voucher PDF:", error);
+    res.status(500).json({ 
+      success: false, 
+      message: "Failed to generate PDF",
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+    });
+  }
+};
+exports.getVouchersByBranchAndDate = async (req, res) => {
+  try {
+    const { branchId, date } = req.params;
+
+    if (!branchId || !date) {
+      return res.status(400).json({
+        success: false,
+        message: "Branch ID and date are required",
+      });
+    }
+
+    const selectedDate = moment(date, "YYYY-MM-DD").startOf("day");
+    const previousDate = moment(selectedDate).subtract(1, "day").startOf("day");
+    const nextDate = moment(selectedDate).endOf("day");
+
+    const [previousDayVouchers, previousLedgerTxns, previousBrokerTxns, previousDebitNotes] = await Promise.all([
+      Promise.all([
+        WorkShopReciptVoucher.find({
+          branch: branchId,
+          createdAt: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+        }).lean(),
+        CashVoucher.find({
+          branch: branchId,
+          createdAt: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+        }).lean(),
+        ContraVoucher.find({ 
+          branch: branchId, 
+          createdAt: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+          status: "approved" 
+        }).lean(),
+      ]).then(([wr, cv, cont]) => [...wr, ...cv, ...cont]),
+
+      Ledger.find({
+        receiptDate: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+      })
+        .populate("cashLocationDetails")
+        .lean(),
+
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        {
+          $match: {
+            "transactions.date": { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+          },
+        },
+        {
+          $lookup: {
+            from: "cashlocations",
+            localField: "transactions.cashLocation",
+            foreignField: "_id",
+            as: "cashLocationDetails",
+          },
+        },
+      ]),
+
+      Ledger.find({
+        type: 'DEBIT_ENTRY',
+        receiptDate: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+      })
+        .populate("cashLocationDetails")
+        .populate("bookingDetails")
+        .populate("receivedByDetails")
+        .lean(),
+    ]);
+
+    let branchOpeningBalance = 0;
+
+    previousDayVouchers.forEach((v) => {
+      if (v.voucherType === 'contra' && v.status !== 'approved') {
+        return;
+      }
+      
+      const amount = Number(v.amount || 0);
+      if (v.voucherType === "credit") branchOpeningBalance += amount;
+      else if (v.voucherType === "debit") branchOpeningBalance -= amount;
+    });
+
+    previousLedgerTxns.forEach((tx) => {
+      if (tx.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+        branchOpeningBalance -= tx.amount;
+      }
+    });
+
+    previousBrokerTxns.forEach((tx) => {
+      if (
+        tx.cashLocationDetails?.length > 0 &&
+        tx.cashLocationDetails[0].branchDetails?._id.toString() === branchId
+      ) {
+        if (tx.transactions.type === "CREDIT") branchOpeningBalance += tx.transactions.amount;
+        else branchOpeningBalance -= tx.transactions.amount;
+      }
+    });
+
+    previousDebitNotes.forEach((debitNote) => {
+      if (debitNote.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+        branchOpeningBalance += debitNote.amount;
+      }
+    });
+
+    if (
+      previousDayVouchers.length === 0 &&
+      previousLedgerTxns.length === 0 &&
+      previousBrokerTxns.length === 0 &&
+      previousDebitNotes.length === 0
+    ) {
+      const branch = await Branch.findById(branchId).lean();
+      branchOpeningBalance = branch?.opening_balance || 0;
+    }
+
+    const [workshopReceipts, cashVouchers, contraVouchers, ledgerTxns, brokerTxns, debitNotes] = await Promise.all([
+      WorkShopReciptVoucher.find({
+        branch: branchId,
+        createdAt: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+      })
+        .populate("branch")
+        .lean(),
+
+      CashVoucher.find({
+        branch: branchId,
+        createdAt: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+      })
+        .populate("branch")
+        .lean(),
+
+      ContraVoucher.find({ 
+        branch: branchId, 
+        createdAt: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+        status: "approved" 
+      })
+        .populate("branch")
+        .lean(),
+
+      Ledger.find({
+        receiptDate: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+        type: { $ne: 'DEBIT_ENTRY' }
+      })
+        .populate("cashLocationDetails")
+        .populate("bookingDetails")
+        .lean(),
+
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        {
+          $match: {
+            "transactions.date": { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+          },
+        },
+        {
+          $lookup: { from: "brokers", localField: "broker", foreignField: "_id", as: "brokerDetails" },
+        },
+        {
+          $lookup: { from: "cashlocations", localField: "transactions.cashLocation", foreignField: "_id", as: "cashLocationDetails" },
+        },
+        {
+          $lookup: { from: "bookings", localField: "transactions.booking", foreignField: "_id", as: "bookingDetails" },
+        },
+      ]),
+      Ledger.find({
+        type: 'DEBIT_ENTRY',
+        receiptDate: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+      })
+        .populate("cashLocationDetails")
+        .populate("bookingDetails")
+        .populate("receivedByDetails")
+        .lean(),
+    ]);
+
+    // === Merge transactions ===
+    let allTransactions = [
+      ...workshopReceipts.map((v) => ({
+        ...v,
+        type: "voucher",
+        category: "WorkshopReceipt",
+        transactionDate: v.date || v.createdAt,
+        transactionType: v.voucherType,
+      })),
+      ...cashVouchers.map((v) => ({
+        ...v,
+        type: "voucher",
+        category: "CashVoucher",
+        transactionDate: v.date || v.createdAt,
+        transactionType: v.voucherType,
+      })),
+      ...contraVouchers.map((v) => ({
+        ...v,
+        type: "voucher",
+        category: "ContraVoucher",
+        transactionDate: v.date || v.createdAt,
+        transactionType: v.voucherType,
+      })),
+    ];
+ 
+ledgerTxns.forEach((tx) => {
+  if (tx.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+    const customerName =
+      tx.bookingDetails?.customerDetails?.name ||
+      tx.bookingDetails?.customerName ||
+      "Unknown Customer";
+ 
+    const bookingId = tx.bookingDetails?.bookingNumber || "N/A";
+    const receiptNo = tx.receiptNumber || bookingId;
+    let transactionType = "debit";
+    let category = `Being cash received from ${customerName} against vehicle booking (Booking ID: ${bookingId}).`;
+    if (tx.type === "REFUND" && tx.isDebit) {
+      transactionType = "credit";
+      category = `Being refund issued to ${customerName} (Booking ID: ${bookingId}).`;
+    }
+ 
+    allTransactions.push({
+      _id: tx._id,
+      type: tx.type === "REFUND" ? "customer refund" : "customer payment",
+      category,
+      transactionDate: tx.receiptDate,
+      amount: tx.amount,
+      transactionType: transactionType,
+      receiptNo: receiptNo,
+      accountHead: customerName,
+      description: category,
+      paymentMode: tx.paymentMode,
+      cashLocation: tx.cashLocationDetails?.name,
+      createdAt: tx.createdAt,
+      createdByDetails: tx.createdBy || { name: "Unknown User" },
+      ...(tx.type === "REFUND" && {
+        debitReason: tx.debitReason,
+        remark: tx.remark
+      })
+    });
+  }
+});
+
+    brokerTxns.forEach((tx) => {
+      if (
+        tx.cashLocationDetails?.length > 0 &&
+        tx.cashLocationDetails[0].branchDetails?._id.toString() === branchId
+      ) {
+        const brokerName = tx.brokerDetails?.[0]?.name || "Unknown Broker";
+        const amount = tx.transactions.amount || 0;
+        const txnType = tx.transactions.type?.toLowerCase() || "debit";
+        const mode = tx.transactions.modeOfPayment || "N/A";
+        const receiptNo = `BRK-${tx._id.toString().slice(-6)}`;
+    
+        let category = "Broker Transaction";
+        if (txnType === "debit") {
+          category = "Broker Payment";
+        } else if (txnType === "credit") {
+          category = "Broker Commission";
+        } else if (txnType === "on_account") {
+          category = "Broker On Account Balance";
+        }
+
+        let particulars = "";
+        if (txnType === "debit") {
+          particulars = `Being payment of ₹${amount} made to Broker ${brokerName} via ${mode} (${receiptNo}).`;
+        } else if (txnType === "credit") {
+          particulars = `Being commission of ₹${amount} received from Broker ${brokerName} via ${mode} (${receiptNo}).`;
+        } else if (txnType === "on_account") {
+          particulars = `Being ₹${amount} kept on account with Broker ${brokerName} (${receiptNo}).`;
+        } else {
+          particulars = `Broker transaction of ₹${amount} with ${brokerName} via ${mode} (${receiptNo}).`;
+        }
+    
+        allTransactions.push({
+          _id: tx._id,
+          type: "broker payment",
+          category,
+          transactionDate: tx.transactions.date,
+          amount,
+          transactionType: txnType,
+          receiptNo,
+          accountHead: brokerName,
+          particulars,
+          paymentMode: mode,
+          cashLocation: tx.cashLocationDetails[0]?.name,
+          createdAt: tx.transactions.createdAt || tx.transactions.date,
+        });
+      }
+    });
+
+    // Add debit notes as CREDIT transactions
+    debitNotes.forEach((debitNote) => {
+      if (debitNote.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+        const customerName = debitNote.bookingDetails?.customerDetails?.name || "Unknown Customer";
+        const bookingId = debitNote.bookingDetails?.bookingNumber || "N/A";
+        const receiptNo = `DN-${debitNote._id.toString().slice(-6)}`;
+        
+        allTransactions.push({
+          _id: debitNote._id,
+          type: "debit note",
+          category: "Debit Note Entry",
+          transactionDate: debitNote.receiptDate || debitNote.createdAt, // Use receiptDate if available
+          amount: debitNote.amount,
+          transactionType: "credit", // Debit notes are treated as CREDIT
+          receiptNo: receiptNo,
+          accountHead: customerName,
+          particulars: `Being debit note issued to ${customerName} for ${debitNote.debitReason} (Booking ID: ${bookingId})`,
+          paymentMode: "Debit Note",
+          cashLocation: debitNote.cashLocationDetails?.name,
+          createdAt: debitNote.createdAt,
+          createdByDetails: debitNote.receivedByDetails || { name: "Unknown User" },
+          debitReason: debitNote.debitReason, // Include debitReason
+          remark: debitNote.remark
+        });
+      }
+    });
+
+    // === Sort ===
+    allTransactions.sort((a, b) => new Date(a.transactionDate) - new Date(b.transactionDate));
+
+    // === Format with Debit/Credit, running balance, totals ===
+    let runningBalance = branchOpeningBalance;
+    let totalDebit = 0;
+    let totalCredit = 0;
+
+    const transactionsWithBalance = allTransactions.map((tx) => {
+      const amt = Number(tx.amount || 0);
+      const debit = tx.transactionType === "debit" ? amt : 0;
+      const credit = tx.transactionType === "credit" ? amt : 0;
+    
+      totalDebit += debit;
+      totalCredit += credit;
+    
+      runningBalance = runningBalance + debit - credit;
+    
+      let receiptNo = tx.receiptNo || tx.voucherId || "N/A";
+      let accountHead = tx.accountHead || tx.recipientName || tx.expenseType || "";
+    
+      return {
+        date: moment(tx.transactionDate).format("DD-MM-YYYY HH:mm"),
+        receiptNo,
+        accountHead,
+        particulars: tx.particulars || tx.description || tx.category,
+        type: tx.type,
+        debit,
+        credit,
+        balance: runningBalance,
+        // Additional details for debit notes
+        ...(tx.type === "debit note" && {
+          debitReason: tx.debitReason,
+          remark: tx.remark
+        })
+      };
+    });
+
+    res.status(200).json({
+      success: true,
+      count: transactionsWithBalance.length,
+      openingBalance: branchOpeningBalance,
+      transactions: transactionsWithBalance,
+      totals: {
+        totalDebit,
+        totalCredit,
+        closingBalance: branchOpeningBalance + totalDebit - totalCredit,
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching vouchers by branch and date:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+
+exports.getVouchersByBranchAndDate = async (req, res) => {
+  try {
+    const { branchId, date } = req.params;
+
+    if (!branchId || !date) {
+      return res.status(400).json({
+        success: false,
+        message: "Branch ID and date are required",
+      });
+    }
+
+    const selectedDate = moment(date, "YYYY-MM-DD").startOf("day");
+    const previousDate = moment(selectedDate).subtract(1, "day").startOf("day");
+    const nextDate = moment(selectedDate).endOf("day");
+
+    const [previousDayVouchers, previousLedgerTxns, previousBrokerTxns, previousDebitNotes] = await Promise.all([
+      Promise.all([
+        WorkShopReciptVoucher.find({
+          branch: branchId,
+          createdAt: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+        }).lean(),
+        CashVoucher.find({
+          branch: branchId,
+          createdAt: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+        }).lean(),
+        ContraVoucher.find({ 
+          branch: branchId, 
+          createdAt: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+          status: "approved" 
+        }).lean(),
+      ]).then(([wr, cv, cont]) => [...wr, ...cv, ...cont]),
+
+      Ledger.find({
+        receiptDate: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+      })
+        .populate("cashLocationDetails")
+        .lean(),
+
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        {
+          $match: {
+            "transactions.date": { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+          },
+        },
+        {
+          $lookup: {
+            from: "cashlocations",
+            localField: "transactions.cashLocation",
+            foreignField: "_id",
+            as: "cashLocationDetails",
+          },
+        },
+      ]),
+
+      Ledger.find({
+        type: 'DEBIT_ENTRY',
+        receiptDate: { $gte: previousDate.toDate(), $lte: selectedDate.toDate() },
+      })
+        .populate("cashLocationDetails")
+        .populate("bookingDetails")
+        .populate("receivedByDetails")
+        .lean(),
+    ]);
+
+    let branchOpeningBalance = 0;
+
+    previousDayVouchers.forEach((v) => {
+      if (v.voucherType === 'contra' && v.status !== 'approved') {
+        return;
+      }
+      
+      const amount = Number(v.amount || 0);
+      if (v.voucherType === "credit") branchOpeningBalance += amount;
+      else if (v.voucherType === "debit") branchOpeningBalance -= amount;
+    });
+
+    previousLedgerTxns.forEach((tx) => {
+      if (tx.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+        branchOpeningBalance -= tx.amount;
+      }
+    });
+
+    previousBrokerTxns.forEach((tx) => {
+      if (
+        tx.cashLocationDetails?.length > 0 &&
+        tx.cashLocationDetails[0].branchDetails?._id.toString() === branchId
+      ) {
+        if (tx.transactions.type === "CREDIT") branchOpeningBalance += tx.transactions.amount;
+        else branchOpeningBalance -= tx.transactions.amount;
+      }
+    });
+
+    previousDebitNotes.forEach((debitNote) => {
+      if (debitNote.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+        branchOpeningBalance += debitNote.amount;
+      }
+    });
+
+    if (
+      previousDayVouchers.length === 0 &&
+      previousLedgerTxns.length === 0 &&
+      previousBrokerTxns.length === 0 &&
+      previousDebitNotes.length === 0
+    ) {
+      const branch = await Branch.findById(branchId).lean();
+      branchOpeningBalance = branch?.opening_balance || 0;
+    }
+
+    const [workshopReceipts, cashVouchers, contraVouchers, ledgerTxns, brokerTxns, debitNotes] = await Promise.all([
+      WorkShopReciptVoucher.find({
+        branch: branchId,
+        createdAt: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+      })
+        .populate("branch")
+        .lean(),
+
+      CashVoucher.find({
+        branch: branchId,
+        createdAt: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+      })
+        .populate("branch")
+        .lean(),
+
+      ContraVoucher.find({ 
+        branch: branchId, 
+        createdAt: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+        status: "approved" 
+      })
+        .populate("branch")
+        .lean(),
+
+      Ledger.find({
+        receiptDate: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+        type: { $ne: 'DEBIT_ENTRY' }
+      })
+        .populate("cashLocationDetails")
+        .populate("bookingDetails")
+        .lean(),
+
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        {
+          $match: {
+            "transactions.date": { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+          },
+        },
+        {
+          $lookup: { from: "brokers", localField: "broker", foreignField: "_id", as: "brokerDetails" },
+        },
+        {
+          $lookup: { from: "cashlocations", localField: "transactions.cashLocation", foreignField: "_id", as: "cashLocationDetails" },
+        },
+        {
+          $lookup: { from: "bookings", localField: "transactions.booking", foreignField: "_id", as: "bookingDetails" },
+        },
+      ]),
+      Ledger.find({
+        type: 'DEBIT_ENTRY',
+        receiptDate: { $gte: selectedDate.toDate(), $lte: nextDate.toDate() },
+      })
+        .populate("cashLocationDetails")
+        .populate("bookingDetails")
+        .populate("receivedByDetails")
+        .lean(),
+    ]);
+
+    // === Merge transactions ===
+    let allTransactions = [
+      ...workshopReceipts.map((v) => ({
+        ...v,
+        type: "voucher",
+        category: "WorkshopReceipt",
+        transactionDate: v.date || v.createdAt,
+        transactionType: v.voucherType,
+      })),
+      ...cashVouchers.map((v) => ({
+        ...v,
+        type: "voucher",
+        category: "CashVoucher",
+        transactionDate: v.date || v.createdAt,
+        transactionType: v.voucherType,
+      })),
+      ...contraVouchers.map((v) => ({
+        ...v,
+        type: "voucher",
+        category: "ContraVoucher",
+        transactionDate: v.date || v.createdAt,
+        transactionType: v.voucherType,
+      })),
+    ];
+ 
+ledgerTxns.forEach((tx) => {
+  if (tx.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+    const customerName =
+      tx.bookingDetails?.customerDetails?.name ||
+      tx.bookingDetails?.customerName ||
+      "Unknown Customer";
+ 
+    const bookingId = tx.bookingDetails?.bookingNumber || "N/A";
+    const receiptNo = tx.receiptNumber || bookingId;
+    let transactionType = "debit";
+    let category = `Being cash received from ${customerName} against vehicle booking (Booking ID: ${bookingId}).`;
+    if (tx.type === "REFUND" && tx.isDebit) {
+      transactionType = "credit";
+      category = `Being refund issued to ${customerName} (Booking ID: ${bookingId}).`;
+    }
+ 
+    allTransactions.push({
+      _id: tx._id,
+      type: tx.type === "REFUND" ? "customer refund" : "customer payment",
+      category,
+      transactionDate: tx.receiptDate,
+      amount: tx.amount,
+      transactionType: transactionType,
+      receiptNo: receiptNo,
+      accountHead: customerName,
+      description: category,
+      paymentMode: tx.paymentMode,
+      cashLocation: tx.cashLocationDetails?.name,
+      createdAt: tx.createdAt,
+      createdByDetails: tx.createdBy || { name: "Unknown User" },
+      ...(tx.type === "REFUND" && {
+        debitReason: tx.debitReason,
+        remark: tx.remark
+      })
+    });
+  }
+});
+
+    brokerTxns.forEach((tx) => {
+      if (
+        tx.cashLocationDetails?.length > 0 &&
+        tx.cashLocationDetails[0].branchDetails?._id.toString() === branchId
+      ) {
+        const brokerName = tx.brokerDetails?.[0]?.name || "Unknown Broker";
+        const amount = tx.transactions.amount || 0;
+        const txnType = tx.transactions.type?.toLowerCase() || "debit";
+        const mode = tx.transactions.modeOfPayment || "N/A";
+        const receiptNo = `BRK-${tx._id.toString().slice(-6)}`;
+    
+        let category = "Broker Transaction";
+        if (txnType === "debit") {
+          category = "Broker Payment";
+        } else if (txnType === "credit") {
+          category = "Broker Commission";
+        } else if (txnType === "on_account") {
+          category = "Broker On Account Balance";
+        }
+    
+        let particulars = "";
+        if (txnType === "debit") {
+          particulars = `Being payment of ₹${amount} made to Broker ${brokerName} via ${mode} (${receiptNo}).`;
+        } else if (txnType === "credit") {
+          particulars = `Being commission of ₹${amount} received from Broker ${brokerName} via ${mode} (${receiptNo}).`;
+        } else if (txnType === "on_account") {
+          particulars = `Being ₹${amount} kept on account with Broker ${brokerName} (${receiptNo}).`;
+        } else {
+          particulars = `Broker transaction of ₹${amount} with ${brokerName} via ${mode} (${receiptNo}).`;
+        }
+    
+        allTransactions.push({
+          _id: tx._id,
+          type: "broker payment",
+          category,
+          transactionDate: tx.transactions.date,
+          amount,
+          transactionType: txnType,
+          receiptNo,
+          accountHead: brokerName,
+          particulars,
+          paymentMode: mode,
+          cashLocation: tx.cashLocationDetails[0]?.name,
+          createdAt: tx.transactions.createdAt || tx.transactions.date,
+        });
+      }
+    });
+
+    // Add debit notes as CREDIT transactions
+    debitNotes.forEach((debitNote) => {
+      if (debitNote.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+        const customerName = debitNote.bookingDetails?.customerDetails?.name || "Unknown Customer";
+        const bookingId = debitNote.bookingDetails?.bookingNumber || "N/A";
+        const receiptNo = `DN-${debitNote._id.toString().slice(-6)}`;
+        
+        allTransactions.push({
+          _id: debitNote._id,
+          type: "debit note",
+          category: "Debit Note Entry",
+          transactionDate: debitNote.receiptDate || debitNote.createdAt, // Use receiptDate if available
+          amount: debitNote.amount,
+          transactionType: "credit", // Debit notes are treated as CREDIT
+          receiptNo: receiptNo,
+          accountHead: customerName,
+          particulars: `Being debit note issued to ${customerName} for ${debitNote.debitReason} (Booking ID: ${bookingId})`,
+          paymentMode: "Debit Note",
+          cashLocation: debitNote.cashLocationDetails?.name,
+          createdAt: debitNote.createdAt,
+          createdByDetails: debitNote.receivedByDetails || { name: "Unknown User" },
+          debitReason: debitNote.debitReason, // Include debitReason
+          remark: debitNote.remark
+        });
+      }
+    });
+
+    // === Sort ===
+    allTransactions.sort((a, b) => new Date(a.transactionDate) - new Date(b.transactionDate));
+
+    // === Format with Debit/Credit, running balance, totals ===
+    let runningBalance = branchOpeningBalance;
+    let totalDebit = 0;
+    let totalCredit = 0;
+
+    const transactionsWithBalance = allTransactions.map((tx) => {
+      const amt = Number(tx.amount || 0);
+      const debit = tx.transactionType === "debit" ? amt : 0;
+      const credit = tx.transactionType === "credit" ? amt : 0;
+    
+      totalDebit += debit;
+      totalCredit += credit;
+    
+      runningBalance = runningBalance + debit - credit;
+    
+      let receiptNo = tx.receiptNo || tx.voucherId || "N/A";
+      let accountHead = tx.accountHead || tx.recipientName || tx.expenseType || "";
+    
+      return {
+        date: moment(tx.transactionDate).format("DD-MM-YYYY HH:mm"),
+        receiptNo,
+        accountHead,
+        particulars: tx.particulars || tx.description || tx.category,
+        type: tx.type,
+        debit,
+        credit,
+        balance: runningBalance,
+        // Additional details for debit notes
+        ...(tx.type === "debit note" && {
+          debitReason: tx.debitReason,
+          remark: tx.remark
+        })
+      };
+    });
+
+    res.status(200).json({
+      success: true,
+      count: transactionsWithBalance.length,
+      openingBalance: branchOpeningBalance,
+      transactions: transactionsWithBalance,
+      totals: {
+        totalDebit,
+        totalCredit,
+        closingBalance: branchOpeningBalance + totalDebit - totalCredit,
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching vouchers by branch and date:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+
+
+exports.getVouchersByBranchAndUptoDate = async (req, res) => {
+  try {
+    const { branchId, date } = req.params;
+    if (!branchId || !date) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Branch ID and date are required" });
+    }
+
+    const startDate = moment(date, "YYYY-MM-DD").startOf("day");
+    const endDate = moment(date, "YYYY-MM-DD").endOf("day");
+
+    const [
+      workshopReceipts,
+      cashVouchers,
+      contraVouchers,
+      ledgerTxns,
+      brokerTxns,
+      debitNotes,
+    ] = await Promise.all([
+
+      WorkShopReciptVoucher.find({
+        branch: branchId,
+        date: { 
+          $gte: startDate.toDate(),
+          $lte: endDate.toDate()
+        }
+      }).lean(),
+
+      CashVoucher.find({
+        branch: branchId,
+        date: { 
+          $gte: startDate.toDate(),
+          $lte: endDate.toDate()
+        }
+      }).lean(),
+
+      ContraVoucher.find({
+        branch: branchId,
+        date: { 
+          $gte: startDate.toDate(),
+          $lte: endDate.toDate()
+        },
+        status: "approved",
+      }).lean(),
+
+      Ledger.find({
+        receiptDate: { 
+          $gte: startDate.toDate(),
+          $lte: endDate.toDate()
+        },
+        type: { $ne: "DEBIT_ENTRY" }
+      })
+        .populate({
+          path: 'cashLocationDetails',
+          populate: {
+            path: 'branch',
+            model: 'Branch'
+          }
+        })
+        .populate("bookingDetails")
+        .populate("customerRef")
+        .lean(),
+
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        { 
+          $match: { 
+            "transactions.date": { 
+              $gte: startDate.toDate(),
+              $lte: endDate.toDate()
+            } 
+          } 
+        },
+        {
+          $lookup: {
+            from: "brokers",
+            localField: "broker",
+            foreignField: "_id",
+            as: "brokerDetails",
+          },
+        },
+        {
+          $lookup: {
+            from: "cashlocations",
+            localField: "transactions.cashLocation",
+            foreignField: "_id",
+            as: "cashLocationDetails",
+          },
+        },
+        {
+          $lookup: {
+            from: "bookings",
+            localField: "transactions.booking",
+            foreignField: "_id",
+            as: "bookingDetails",
+          },
+        },
+      ]),
+      
+      Ledger.find({
+        type: "DEBIT_ENTRY",
+        receiptDate: { 
+          $gte: startDate.toDate(),
+          $lte: endDate.toDate()
+        }
+      })
+        .populate({
+          path: 'cashLocationDetails',
+          populate: {
+            path: 'branch',
+            model: 'Branch'
+          }
+        })
+        .populate("bookingDetails")
+        .populate("receivedByDetails")
+        .lean(),
+    ]);
+
+    let allTransactions = [];
+
+    [...workshopReceipts, ...cashVouchers, ...contraVouchers].forEach((v) => {
+      const amt = Number(v.amount || 0);
+      const txnType = v.voucherType?.toLowerCase() || "debit";
+      allTransactions.push({
+        _id: v._id,
+        type: "voucher",
+        transactionType: txnType,
+        transactionDate: v.date || v.createdAt,
+        accountHead: v.recipientName || v.customerName || "Unknown",
+        receiptNo: v.voucherId || v._id,
+        amount: amt,
+        particulars: `Voucher of ₹${amt} - ${txnType}.`,
+      });
+    });
+
+    ledgerTxns.forEach((tx) => {
+      let transactionBranchId;
+      
+      if (tx.cashLocationDetails?.branch?._id) {
+        transactionBranchId = tx.cashLocationDetails.branch._id.toString();
+      }
+      else if (tx.cashLocationDetails?.branchDetails?._id) {
+        transactionBranchId = tx.cashLocationDetails.branchDetails._id.toString();
+      }
+      else if (tx.cashLocationDetails?.branch) {
+        transactionBranchId = tx.cashLocationDetails.branch.toString();
+      }
+      else if (tx.bookingDetails?.branch?._id) {
+        transactionBranchId = tx.bookingDetails.branch._id.toString();
+      }
+      else if (tx.bookingDetails?.branch) {
+        transactionBranchId = tx.bookingDetails.branch.toString();
+      }
+
+      const branchMatch = !transactionBranchId || transactionBranchId === branchId;
+
+      if (branchMatch) {
+        if (tx.type === "BOOKING_PAYMENT" && tx.approvalStatus !== "Approved") {
+          return; 
+        }
+    
+        const customerName = 
+          tx.customerRef?.name || 
+          tx.bookingDetails?.customerDetails?.name ||
+          tx.bookingDetails?.customerName ||
+          "Unknown Customer";
+        
+        const bookingId = tx.bookingDetails?.bookingNumber || "N/A";
+        const receiptNo = tx.receiptNumber || bookingId;
+        const amt = Number(tx.amount || 0);
+
+        switch(tx.type) {
+          case "REFUND":
+            if (tx.isDebit) {
+              allTransactions.push({
+                _id: tx._id,
+                type: "customer refund",
+                transactionType: "credit",
+                transactionDate: tx.receiptDate,
+                accountHead: customerName,
+                receiptNo: receiptNo,
+                amount: amt,
+                particulars: `Being refund issued to ${customerName} (Booking ID: ${bookingId}).`,
+                remark: tx.remark,
+                debitReason: tx.debitReason,
+                paymentMode: tx.paymentMode,
+              });
+            }
+            break;
+
+          case "BOOKING_PAYMENT":
+          case "PAYMENT":
+            allTransactions.push({
+              _id: tx._id,
+              type: "customer payment",
+              transactionType: "debit",
+              transactionDate: tx.receiptDate,
+              accountHead: customerName,
+              receiptNo: receiptNo,
+              amount: amt,
+              particulars: `Being payment received from ${customerName} against vehicle booking (Booking ID: ${bookingId}).`,
+              paymentMode: tx.paymentMode || "N/A",
+              cashLocation: tx.cashLocationDetails?.name,
+            });
+            break;
+
+          default:
+            allTransactions.push({
+              _id: tx._id,
+              type: tx.type.toLowerCase(),
+              transactionType: tx.isDebit ? "credit" : "debit",
+              transactionDate: tx.receiptDate,
+              accountHead: customerName,
+              receiptNo: bookingId,
+              amount: amt,
+              particulars: `${tx.type} transaction for ${customerName} (Booking ID: ${bookingId}) - ${tx.remark || ''}`,
+              paymentMode: tx.paymentMode || "N/A",
+            });
+        }
+      }
+    });
+
+    // Process broker transactions
+    brokerTxns.forEach((tx) => {
+      if (
+        tx.cashLocationDetails?.length > 0 &&
+        tx.cashLocationDetails[0].branchDetails?._id.toString() === branchId
+      ) {
+        const brokerName = tx.brokerDetails?.[0]?.name || "Unknown Broker";
+        const amt = Number(tx.transactions.amount || 0);
+        const txnType = tx.transactions.type?.toLowerCase() || "debit";
+        const mode = tx.transactions.modeOfPayment || "N/A";
+        const receiptNo = `BRK-${tx._id.toString().slice(-6)}`;
+
+        let particulars =
+          txnType === "debit"
+            ? `Being payment of ₹${amt} made to Broker ${brokerName} via ${mode} (${receiptNo}).`
+            : txnType === "credit"
+            ? `Being commission of ₹${amt} received from Broker ${brokerName} via ${mode} (${receiptNo}).`
+            : txnType === "on_account"
+            ? `Being ₹${amt} kept on account with Broker ${brokerName} (${receiptNo}).`
+            : `Broker transaction of ₹${amt} with ${brokerName} via ${mode} (${receiptNo}).`;
+
+        allTransactions.push({
+          _id: tx._id,
+          type: "broker payment",
+          transactionType: txnType,
+          transactionDate: tx.transactions.date,
+          accountHead: brokerName,
+          receiptNo,
+          amount: amt,
+          particulars,
+          paymentMode: mode,
+          cashLocation: tx.cashLocationDetails[0]?.name,
+        });
+      }
+    });
+
+    // Process debit notes
+    debitNotes.forEach((note) => {
+      if (note.cashLocationDetails?.branchDetails?._id.toString() === branchId) {
+        const customerName =
+          note.bookingDetails?.customerDetails?.name || "Unknown Customer";
+        const bookingId = note.bookingDetails?.bookingNumber || "N/A";
+        const receiptNo = `DN-${note._id.toString().slice(-6)}`;
+
+        allTransactions.push({
+          _id: note._id,
+          type: "debit note",
+          transactionType: "credit",
+          transactionDate: note.receiptDate || note.createdAt,
+          accountHead: customerName,
+          receiptNo,
+          amount: note.amount,
+          particulars: `Being debit note issued to ${customerName} for ${note.debitReason} (Booking ID: ${bookingId})`,
+          paymentMode: "Debit Note",
+          cashLocation: note.cashLocationDetails?.name,
+          remark: note.remark,
+          debitReason: note.debitReason,
+        });
+      }
+    });
+
+    // Sort by date
+    allTransactions.sort(
+      (a, b) => new Date(a.transactionDate) - new Date(b.transactionDate)
+    );
+
+    // Compute running balance
+    let branchOpeningBalance = 0;
+    let runningBalance = branchOpeningBalance;
+    let totalDebit = 0;
+    let totalCredit = 0;
+
+    const transactionsWithBalance = allTransactions.map((tx) => {
+      const amt = Number(tx.amount || 0);
+      const debit = tx.transactionType === "debit" ? amt : 0;
+      const credit = tx.transactionType === "credit" ? amt : 0;
+      totalDebit += debit;
+      totalCredit += credit;
+      runningBalance = runningBalance + debit - credit;
+
+      return {
+        date: moment(tx.transactionDate).format("DD-MM-YYYY HH:mm"),
+        receiptNo: tx.receiptNo,
+        accountHead: tx.accountHead,
+        particulars: tx.particulars,
+        type: tx.type,
+        debit,
+        credit,
+        balance: runningBalance,
+        ...(tx.debitReason && { debitReason: tx.debitReason }),
+        ...(tx.remark && { remark: tx.remark }),
+        ...(tx.paymentMode && { paymentMode: tx.paymentMode }),
+      };
+    });
+
+    res.status(200).json({
+      success: true,
+      count: transactionsWithBalance.length,
+      openingBalance: branchOpeningBalance,
+      transactions: transactionsWithBalance,
+      totals: {
+        totalDebit,
+        totalCredit,
+        closingBalance: runningBalance,
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching vouchers:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+
+
+
+
+
+exports.getCashBookReport = async (req, res) => {
+  try {
+    const { branchId, fromDate, toDate } = req.params;
+    if (!branchId) {
+      return res.status(400).json({ success: false, message: "Branch ID is required" });
+    }
+ 
+    const startDate = fromDate ? moment(fromDate).startOf("day") : moment().startOf("month");
+    const endDate   = toDate   ? moment(toDate).endOf("day")   : moment().endOf("day");
+ 
+    // Calculate opening balance from all transactions strictly BEFORE start date
+    const prevEnd = moment(startDate).subtract(1, "day").endOf("day");
+ 
+    const [prevVouchers, prevLedger, prevBroker] = await Promise.all([
+      Promise.all([
+        WorkShopReciptVoucher.find({ branch: branchId, date: { $lte: prevEnd.toDate() } }).lean(),
+        CashVoucher.find({ branch: branchId, date: { $lte: prevEnd.toDate() } }).lean(),
+        ContraVoucher.find({
+          branch: branchId,
+          date: { $lte: prevEnd.toDate() },
+          status: "approved"  // Only approved contra vouchers
+        }).lean(),
+      ]).then(([wr, cv, cont]) => [...wr, ...cv, ...cont]),
+ 
+      Ledger.find({
+        cashLocation: { $exists: true },
+        receiptDate: { $lte: prevEnd.toDate() }
+      }).populate("cashLocationDetails").lean(),
+ 
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        { $match: { "transactions.date": { $lte: prevEnd.toDate() } } },
+        { $lookup: { from: "cashlocations", localField: "transactions.cashLocation", foreignField: "_id", as: "cashLocationDetails" } }
+      ]),
+    ]);
+ 
+    let openingBalance = 0;
+ 
+    // Vouchers before start date
+    prevVouchers.forEach(v => {
+      const amt = Number(v.amount || 0);
+      if (v.voucherType === "debit") openingBalance += amt;     // inflow
+      else if (v.voucherType === "credit") openingBalance -= amt; // outflow
+    });
+ 
+    // Ledger cash payments (outflow) before start date
+    prevLedger.forEach(tx => {
+      if (tx.cashLocationDetails?.branchDetails?._id?.toString() === branchId) {
+        openingBalance -= Number(tx.amount || 0);
+      }
+    });
+ 
+    // Broker transactions before start date
+    prevBroker.forEach(tx => {
+      const branchOk = tx.cashLocationDetails?.[0]?.branchDetails?._id?.toString() === branchId;
+      if (!branchOk) return;
+      const t = (tx.transactions?.type || "").toString().toUpperCase(); // "DEBIT"/"CREDIT"
+      const amt = Number(tx.transactions?.amount || 0);
+      if (t === "DEBIT") openingBalance += amt;   // inflow to cash
+      else if (t === "CREDIT") openingBalance -= amt; // outflow from cash
+    });
+ 
+    // If literally nothing earlier, fallback to branch opening_balance
+    if (!prevVouchers.length && !prevLedger.length && !prevBroker.length) {
+      const branch = await Branch.findById(branchId).lean();
+      openingBalance = Number(branch?.opening_balance || 0);
+    }
+ 
+    // Fetch transactions within [startDate, endDate]
+    const [vouchers, ledgerTxns, brokerTxns] = await Promise.all([
+      Promise.all([
+        WorkShopReciptVoucher.find({ branch: branchId, date: { $gte: startDate.toDate(), $lte: endDate.toDate() } }).lean(),
+        CashVoucher.find({ branch: branchId, date: { $gte: startDate.toDate(), $lte: endDate.toDate() } }).lean(),
+        ContraVoucher.find({
+          branch: branchId,
+          date: { $gte: startDate.toDate(), $lte: endDate.toDate() },
+          status: "approved"  // Only approved contra vouchers
+        }).lean(),
+      ]).then(([wr, cv, cont]) => [...wr, ...cv, ...cont]),
+ 
+      Ledger.find({
+        cashLocation: { $exists: true },
+        receiptDate: { $gte: startDate.toDate(), $lte: endDate.toDate() }
+      }).populate("cashLocationDetails").populate("bookingDetails").lean(),
+ 
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        { $match: { "transactions.date": { $gte: startDate.toDate(), $lte: endDate.toDate() } } },
+        { $lookup: { from: "brokers", localField: "broker", foreignField: "_id", as: "brokerDetails" } },
+        { $lookup: { from: "cashlocations", localField: "transactions.cashLocation", foreignField: "_id", as: "cashLocationDetails" } },
+      ]),
+    ]);
+ 
+    // Build unified list, compute running balance
+    const entries = [];
+ 
+    vouchers.forEach(v => {
+      entries.push({
+        date: v.date || v.createdAt,
+        type: "voucher",
+        description: `${v.recipientName || v.customerName || "N/A"}${v.remark ? " - " + v.remark : ""}`,
+        voucherNo: v.voucherId || (v._id ? v._id.toString().slice(-6) : "N/A"),
+        debit:  v.voucherType === "debit"  ? Number(v.amount || 0) : 0,
+        credit: v.voucherType === "credit" ? Number(v.amount || 0) : 0,
+      });
+    });
+ 
+    ledgerTxns.forEach(tx => {
+      const inBranch = tx.cashLocationDetails?.branchDetails?._id?.toString() === branchId;
+      if (!inBranch) return;
+      entries.push({
+        date: tx.receiptDate || tx.createdAt,
+        type: "ledger",
+        description: `Booking Payment - ${tx.bookingDetails?.bookingNumber || "N/A"}`,
+        voucherNo: `LED-${tx._id.toString().slice(-6)}`,
+        debit:  0,
+        credit: Number(tx.amount || 0), // cash outflow
+      });
+    });
+ 
+    brokerTxns.forEach(tx => {
+      const inBranch = tx.cashLocationDetails?.[0]?.branchDetails?._id?.toString() === branchId;
+      if (!inBranch) return;
+      const t   = (tx.transactions?.type || "").toString().toUpperCase();
+      const amt = Number(tx.transactions?.amount || 0);
+      entries.push({
+        date: tx.transactions?.date,
+        type: "broker",
+        description: `Broker - ${tx.brokerDetails?.[0]?.name || "Unknown"}`,
+        voucherNo: `BROK-${(tx.transactions?._id || tx._id).toString().slice(-6)}`,
+        debit:  t === "DEBIT"  ? amt : 0,  // inflow
+        credit: t === "CREDIT" ? amt : 0,  // outflow
+      });
+    });
+ 
+    // Sort and compute running balance
+    entries.sort((a, b) => new Date(a.date) - new Date(b.date));
+ 
+    let running = openingBalance;
+    let totalDebit = 0, totalCredit = 0;
+    const withBalances = entries.map(e => {
+      totalDebit  += e.debit;
+      totalCredit += e.credit;
+      running += (e.debit - e.credit);
+      return { ...e, balance: running };
+    });
+ 
+    res.status(200).json({
+      success: true,
+      data: {
+        branch: branchId,
+        fromDate: startDate.toDate(),
+        toDate: endDate.toDate(),
+        openingBalance,
+        closingBalance: running,
+        transactions: withBalances,
+        summary: {
+          totalDebit,
+          totalCredit,
+          netChange: running - openingBalance
+        }
+      }
+    });
+  } catch (error) {
+    console.error("Error generating cash book report:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+ 
+ 
+//daybook
+ 
+exports.getDayBookReport = async (req, res) => {
+  try {
+    const { branchId, date } = req.params;
+    if (!branchId || !date) {
+      return res.status(400).json({ success: false, message: "Branch ID and date are required" });
+    }
+ 
+    const startOfDay = moment(date, "YYYY-MM-DD").startOf("day").toDate();
+    const endOfDay   = moment(date, "YYYY-MM-DD").endOf("day").toDate();
+ 
+    const [vouchers, ledgerTxns, brokerTxns] = await Promise.all([
+      Promise.all([
+        WorkShopReciptVoucher.find({ branch: branchId, date: { $gte: startOfDay, $lte: endOfDay } }).lean(),
+        CashVoucher.find({ branch: branchId, date: { $gte: startOfDay, $lte: endOfDay } }).lean(),
+        ContraVoucher.find({
+          branch: branchId,
+          date: { $gte: startOfDay, $lte: endOfDay },
+          status: "approved"  // Only approved contra vouchers
+        }).lean(),
+      ]).then(([wr, cv, cont]) => [...wr, ...cv, ...cont]),
+ 
+      Ledger.find({ receiptDate: { $gte: startOfDay, $lte: endOfDay } })
+        .populate("cashLocationDetails")
+        .populate("bookingDetails")
+        .populate("bankDetails")
+        .lean(),
+ 
+      BrokerLedger.aggregate([
+        { $unwind: "$transactions" },
+        { $match: { "transactions.date": { $gte: startOfDay, $lte: endOfDay } } },
+        { $lookup: { from: "brokers",       localField: "broker",                   foreignField: "_id", as: "brokerDetails" } },
+        { $lookup: { from: "cashlocations", localField: "transactions.cashLocation", foreignField: "_id", as: "cashLocationDetails" } },
+        { $lookup: { from: "banks",         localField: "transactions.bank",         foreignField: "_id", as: "bankDetails" } },
+        { $lookup: { from: "bookings",      localField: "transactions.booking",      foreignField: "_id", as: "bookingDetails" } },
+      ]),
+    ]);
+ 
+    const entries = [];
+ 
+    vouchers.forEach(v => {
+      entries.push({
+        date: v.date || v.createdAt,
+        type: "voucher",
+        category: v.expenseType || v.category || "Voucher",
+        description: `${v.recipientName || v.customerName || "N/A"}${v.remark ? " - " + v.remark : ""}`,
+        voucherNo: v.voucherId || (v._id ? v._id.toString().slice(-6) : "N/A"),
+        debit:  v.voucherType === "debit"  ? Number(v.amount || 0) : 0,
+        credit: v.voucherType === "credit" ? Number(v.amount || 0) : 0,
+        source: "voucher"
+      });
+    });
+ 
+    // Ledger (both cash/bank for journal; filter by branch via cashLocation or bank branch)
+    ledgerTxns.forEach(tx => {
+      const branchCash = tx.cashLocationDetails?.branchDetails?._id?.toString();
+      const branchBank = tx.bankDetails?.branchDetails?._id?.toString();
+      const inBranch = branchCash === branchId || branchBank === branchId;
+      if (!inBranch) return;
+ 
+      const assumedCredit = Number(tx.amount || 0);
+      entries.push({
+        date: tx.receiptDate || tx.createdAt,
+        type: "ledger",
+        category: "Booking Payment",
+        description: `Booking ${tx.bookingDetails?.bookingNumber || "N/A"}`,
+        voucherNo: `LED-${tx._id.toString().slice(-6)}`,
+        debit:  0,
+        credit: assumedCredit,
+        source: "ledger"
+      });
+    });
+ 
+    // Broker ledger (cash/bank movements)
+    brokerTxns.forEach(tx => {
+      const cashBranch = tx.cashLocationDetails?.[0]?.branchDetails?._id?.toString();
+      const bankBranch = tx.bankDetails?.[0]?.branchDetails?._id?.toString();
+      const inBranch = (cashBranch === branchId) || (bankBranch === branchId);
+      if (!inBranch) return;
+ 
+      const t   = (tx.transactions?.type || "").toString().toUpperCase();
+      const amt = Number(tx.transactions?.amount || 0);
+ 
+      entries.push({
+        date: tx.transactions?.date,
+        type: "broker",
+        category: "Broker Transaction",
+        description: `${t} - ${tx.brokerDetails?.[0]?.name || "Unknown Broker"}`,
+        voucherNo: `BROK-${(tx.transactions?._id || tx._id).toString().slice(-6)}`,
+        debit:  t === "DEBIT"  ? amt : 0,
+        credit: t === "CREDIT" ? amt : 0,
+        source: "broker"
+      });
+    });
+ 
+    // Sort chronologically
+    entries.sort((a, b) => new Date(a.date) - new Date(b.date));
+ 
+    // Totals (journal style)
+    const totalDebit  = entries.reduce((s, e) => s + e.debit, 0);
+    const totalCredit = entries.reduce((s, e) => s + e.credit, 0);
+ 
+    res.status(200).json({
+      success: true,
+      data: {
+        branch: branchId,
+        date: moment(startOfDay).toDate(),
+        transactions: entries,
+        totals: { totalDebit, totalCredit }
+      }
+    });
+  } catch (error) {
+    console.error("Error generating day book report:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+ 
+ 
+ 
+
